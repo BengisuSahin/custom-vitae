@@ -1,0 +1,27 @@
+{
+  "name": "custom-vitae-worker",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "build:frontend": "npm --prefix ../frontend run build",
+    "deploy": "npm run build:frontend && wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply custom-vitae --local",
+    "db:migrate:remote": "wrangler d1 migrations apply custom-vitae --remote",
+    "types": "wrangler types",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.3.0",
+    "hono": "4.13.16",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "typescript": "5.6.3",
+    "vitest": "4.1.12",
+    "wrangler": "4.156.1",
+    "vite": "7.3.7"
+  }
+}

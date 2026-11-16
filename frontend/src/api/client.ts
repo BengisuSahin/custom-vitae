@@ -2,7 +2,7 @@ import type {
   ApplicationDetail, MasterCv, MasterDto, Overview, Status, VersionContent, VersionDto,
 } from "../types";
 
-/** Backend origin. Empty in local dev, where Vite proxies /api to localhost:8080. */
+/** API origin. Empty (same origin) both in production, where the Worker serves the app, and in local dev, where Vite proxies /api. */
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, "");
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

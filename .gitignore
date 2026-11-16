@@ -1,15 +1,19 @@
-# Build output
-backend/target/
+# Build output and dependencies
 frontend/dist/
 frontend/node_modules/
+worker/node_modules/
 
-# Local database: contains your CV and applications
-backend/data/
+# Local Worker state (includes the local D1 database with your CV) and secrets
+worker/.wrangler/
+worker/.dev.vars
+*.local.sql
 
-# Local secrets and machine-specific settings
+# Old Java backend (removed): local database and build output, if still on disk
+backend/
+
+# Local settings
 .env
 .env.*
-!.env.example
 .claude/
 .idea/
 *.iml
