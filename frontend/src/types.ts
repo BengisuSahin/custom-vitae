@@ -83,3 +83,5 @@ export interface MasterDto {
   cv: MasterCv; updatedAt: string | null; legacyText: string | null;
   stats: { roles: number; bullets: number; skills: number };
 }
+
+export interface User { id: number; email: string; name: string; createdAt: string }

@@ -9,11 +9,15 @@ import {
   toFinalCv, withIds,
 } from "./cvLogic";
 import { Db, type AppRow, type VersionRow } from "./db";
-import { badRequest, conflict, notFound } from "./errors";
+import { badRequest, conflict, notFound, tooMany } from "./errors";
 
 export interface Deps {
   db: Db;
   ai: CvAi;
+  /** The signed-in user. Every read and write is limited to their data. */
+  userId: number;
+  /** AI requests allowed per user per day. */
+  aiDailyLimit: number;
   fetchJobPost: (url: string) => Promise<string>;
 }
 
@@ -25,20 +29,20 @@ export class Service {
   /* ---------------- master CV ---------------- */
 
   async getMaster(): Promise<MasterDto> {
-    const row = await this.d.db.getMaster();
+    const row = await this.d.db.getMaster(this.d.userId);
     const cv = normalizeMaster(row?.cv_json ? JSON.parse(row.cv_json) : null);
     const legacy = row?.legacy_text?.trim() && isBlankMaster(cv) ? row.legacy_text : null;
     return { cv, updatedAt: row?.cv_json ? row.updated_at : null, legacyText: legacy, stats: masterStats(cv) };
   }
 
   async saveMaster(cv: MasterCv): Promise<MasterDto> {
-    await this.d.db.saveMaster(JSON.stringify(normalizeMaster(cv)));
+    await this.d.db.saveMaster(this.d.userId, JSON.stringify(normalizeMaster(cv)));
     return this.getMaster();
   }
 
   async importMaster(text: string): Promise<MasterCv> {
     if (!text?.trim()) throw badRequest("Paste your CV text first.");
-    return normalizeMaster(await this.d.ai.importMaster(text));
+    return normalizeMaster(await this.aiStep(() => this.d.ai.importMaster(text)));
   }
 
   private async currentMaster(): Promise<{ cv: MasterCv; updatedAt: string | null }> {
@@ -55,7 +59,7 @@ export class Service {
   /* ---------------- reads ---------------- */
 
   async overview(): Promise<Overview> {
-    const [apps, versions, master] = await Promise.all([this.d.db.listApps(), this.d.db.allVersions(), this.currentMaster()]);
+    const [apps, versions, master] = await Promise.all([this.d.db.listApps(this.d.userId), this.d.db.allVersions(this.d.userId), this.currentMaster()]);
     const byApp = new Map<number, VersionRow[]>();
     for (const v of versions) byApp.set(v.application_id, [...(byApp.get(v.application_id) ?? []), v]);
     const sentBefore = master.updatedAt
@@ -87,8 +91,8 @@ export class Service {
     if (!text && !url) throw badRequest("Paste the job post or add a link to it.");
     if (!text) text = await this.d.fetchJobPost(url);
 
-    const a = normalizeAnalysis(await this.d.ai.analyze(cv, text));
-    const id = await this.d.db.insertApp({
+    const a = normalizeAnalysis(await this.aiStep(() => this.d.ai.analyze(cv, text)));
+    const id = await this.d.db.insertApp(this.d.userId, {
       company: a.company || "Untitled company", role: a.role || "Untitled role", location: a.location,
       work_mode: a.workMode, seniority: a.seniority, job_url: url || null, job_post_text: text, status: "DRAFT",
       analysis_json: JSON.stringify(a), master_snapshot_json: JSON.stringify(cv),
@@ -100,8 +104,8 @@ export class Service {
   async reanalyze(id: number): Promise<ApplicationDetail> {
     const app = await this.findApp(id);
     const base = app.master_snapshot_json ? normalizeMaster(JSON.parse(app.master_snapshot_json)) : await this.requireMaster();
-    const a = normalizeAnalysis(await this.d.ai.analyze(base, app.job_post_text));
-    await this.d.db.updateApp(id, {
+    const a = normalizeAnalysis(await this.aiStep(() => this.d.ai.analyze(base, app.job_post_text)));
+    await this.d.db.updateApp(this.d.userId, id, {
       analysis_json: JSON.stringify(a), master_snapshot_json: JSON.stringify(base),
       company: app.company || a.company || "Untitled company", role: app.role || a.role || "Untitled role",
       location: app.location || a.location, work_mode: a.workMode, seniority: a.seniority,
@@ -119,13 +123,13 @@ export class Service {
       if (!STATUSES.includes(req.status)) throw badRequest("Unknown status.");
       fields.status = req.status;
     }
-    await this.d.db.updateApp(id, fields);
+    await this.d.db.updateApp(this.d.userId, id, fields);
     return this.getApplication(id);
   }
 
   async deleteApplication(id: number) {
     await this.findApp(id);
-    await this.d.db.deleteApp(id);
+    await this.d.db.deleteApp(this.d.userId, id);
   }
 
   /* ---------------- versions ---------------- */
@@ -136,8 +140,9 @@ export class Service {
     let analysis: JobAnalysis | null = app.analysis_json ? JSON.parse(app.analysis_json) : null;
     const snapshot = app.master_snapshot_json ? normalizeMaster(JSON.parse(app.master_snapshot_json)) : null;
     if (!analysis) {
-      analysis = normalizeAnalysis(await this.d.ai.analyze(snapshot ?? await this.requireMaster(), app.job_post_text));
-      await this.d.db.updateApp(appId, { analysis_json: JSON.stringify(analysis) });
+      const against = snapshot ?? await this.requireMaster();
+      analysis = normalizeAnalysis(await this.aiStep(() => this.d.ai.analyze(against, app.job_post_text)));
+      await this.d.db.updateApp(this.d.userId, appId, { analysis_json: JSON.stringify(analysis) });
     }
 
     let base: MasterCv;
@@ -154,7 +159,7 @@ export class Service {
     if (isBlankMaster(base)) throw badRequest("The CV to start from is empty.");
 
     const emphasis = req?.emphasis?.trim() || "Balanced";
-    const content = assemble(base, await this.d.ai.tailor(base, analysis, app.job_post_text, emphasis));
+    const content = assemble(base, await this.aiStep(() => this.d.ai.tailor(base, analysis, app.job_post_text, emphasis)));
     const id = await this.d.db.insertVersion(appId, `Generated from ${baseLabel} · emphasis: ${emphasis.toLowerCase()}`,
       baseLabel, JSON.stringify(content));
     return this.getVersion(id);
@@ -190,16 +195,25 @@ export class Service {
     await this.d.db.deleteVersion(v);
   }
 
+  /** Runs one AI request if the user is still under today's limit. */
+  private async aiStep<T>(fn: () => Promise<T>): Promise<T> {
+    const used = await this.d.db.bumpAiUsage(this.d.userId);
+    if (used > this.d.aiDailyLimit) {
+      throw tooMany(`You've reached today's limit of ${this.d.aiDailyLimit} AI requests. It resets at midnight UTC.`);
+    }
+    return fn();
+  }
+
   /* ---------------- mapping ---------------- */
 
   private async findApp(id: number) {
-    const app = Number.isInteger(id) ? await this.d.db.getApp(id) : null;
+    const app = Number.isInteger(id) ? await this.d.db.getApp(this.d.userId, id) : null;
     if (!app) throw notFound("Application not found");
     return app;
   }
 
   private async findVersion(id: number) {
-    const v = Number.isInteger(id) ? await this.d.db.getVersion(id) : null;
+    const v = Number.isInteger(id) ? await this.d.db.getVersion(this.d.userId, id) : null;
     if (!v) throw notFound("Version not found");
     return v;
   }

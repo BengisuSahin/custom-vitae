@@ -1,27 +1,76 @@
 import { Hono } from "hono";
 import { ClaudeCvAi, type CvAi } from "./ai";
-import { Db } from "./db";
+import { Auth, isSameOrigin, toUser } from "./auth";
+import { Db, type UserRow } from "./db";
 import type { Bindings } from "./env";
-import { HttpError } from "./errors";
+import { HttpError, forbidden, unauthorized } from "./errors";
 import { fetchJobPostText } from "./jobPostFetcher";
 import { Service } from "./service";
+
+type App = { Bindings: Bindings; Variables: { svc: Service; user: UserRow } };
 
 /**
  * The API. Static files (the React app) are served by Workers Assets; only /api/* reaches this code.
  * `makeAi` lets tests swap in a fake AI.
  */
 export function createApp(makeAi: (env: Bindings) => CvAi = (env) => new ClaudeCvAi(env.ANTHROPIC_API_KEY, env.AI_MODEL)) {
-  const app = new Hono<{ Bindings: Bindings; Variables: { svc: Service } }>();
-
-  app.use("/api/*", async (c, next) => {
-    c.set("svc", new Service({ db: new Db(c.env.DB), ai: makeAi(c.env), fetchJobPost: fetchJobPostText }));
-    await next();
-  });
+  const app = new Hono<App>();
 
   const id = (raw: string) => Number(raw);
   const body = async <T>(req: Request): Promise<T | null> => {
     try { return (await req.json()) as T; } catch { return null; }
   };
+
+  // Changes must come from this site and be JSON, so other websites can't act on a signed-in user's behalf.
+  app.use("/api/*", async (c, next) => {
+    if (c.req.method !== "GET" && c.req.method !== "HEAD") {
+      if (!isSameOrigin(c.req.raw)) throw forbidden("Request blocked: it came from another website.");
+      if (!(c.req.header("Content-Type") ?? "").startsWith("application/json")) {
+        throw forbidden("Request blocked: expected JSON.");
+      }
+    }
+    c.header("Cache-Control", "no-store");
+    await next();
+  });
+
+  /* ---------------- accounts ---------------- */
+
+  app.get("/api/auth/config", async (c) => c.json({ signupAvailable: await new Auth(c).signupAvailable() }));
+
+  app.get("/api/auth/me", async (c) => {
+    const user = await new Auth(c).currentUser();
+    if (!user) throw unauthorized();
+    return c.json(toUser(user));
+  });
+
+  app.post("/api/auth/signup", async (c) => c.json(await new Auth(c).signup(await body(c.req.raw)), 201));
+  app.post("/api/auth/login", async (c) => c.json(await new Auth(c).login(await body(c.req.raw))));
+  app.post("/api/auth/logout", async (c) => {
+    await new Auth(c).logout();
+    return c.body(null, 204);
+  });
+
+  /* ---------------- everything else needs a signed-in user ---------------- */
+
+  app.use("/api/*", async (c, next) => {
+    if (c.req.path.startsWith("/api/auth/") && c.req.path !== "/api/auth/account") return next();
+    const user = await new Auth(c).currentUser();
+    if (!user) throw unauthorized();
+    c.set("user", user);
+    c.set("svc", new Service({
+      db: new Db(c.env.DB),
+      ai: makeAi(c.env),
+      fetchJobPost: fetchJobPostText,
+      userId: user.id,
+      aiDailyLimit: Number(c.env.AI_DAILY_LIMIT) || 30,
+    }));
+    await next();
+  });
+
+  app.delete("/api/auth/account", async (c) => {
+    await new Auth(c).deleteAccount(c.var.user, await body(c.req.raw));
+    return c.body(null, 204);
+  });
 
   app.get("/api/overview", async (c) => c.json(await c.var.svc.overview()));
 

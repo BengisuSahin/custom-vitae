@@ -16,14 +16,19 @@
     {
       "binding": "DB",
       "database_name": "custom-vitae",
-      // Replace with the id printed by `npx wrangler d1 create custom-vitae` before deploying.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "1eeeadc3-f499-4cd5-a73d-2417f19e4454",
       "migrations_dir": "migrations"
     }
   ],
 
   "vars": {
-    "AI_MODEL": "claude-opus-5-5"
+    "AI_MODEL": "claude-opus-5-5",
+    // Who can create an account: "open" (anyone) or "closed" (only ALLOWED_EMAILS).
+    "SIGNUP_MODE": "closed",
+    // Comma-separated emails that may always sign up, e.g. "you@example.com,friend@example.com".
+    "ALLOWED_EMAILS": "",
+    // AI requests (import, analyse, tailor) each user may make per day. Protects your Anthropic credit.
+    "AI_DAILY_LIMIT": "30"
   },
 
   "observability": { "enabled": true }

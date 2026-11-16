@@ -1,15 +1,20 @@
 import type {
-  ApplicationDetail, MasterCv, MasterDto, Overview, Status, VersionContent, VersionDto,
+  ApplicationDetail, MasterCv, MasterDto, Overview, Status, User, VersionContent, VersionDto,
 } from "../types";
 
 /** API origin. Empty (same origin) both in production, where the Worker serves the app, and in local dev, where Vite proxies /api. */
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, "");
 
+/** Fired when the server says the session is gone, so the app can show the sign-in page. */
+export const SIGNED_OUT_EVENT = "cv:signed-out";
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}/api${path}`, {
     ...init,
+    credentials: "same-origin",
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
   });
+  if (res.status === 401 && !path.startsWith("/auth/")) window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     try {
@@ -24,6 +29,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 const json = (body: unknown) => JSON.stringify(body);
 
 export const api = {
+  authConfig: () => request<{ signupAvailable: boolean }>("/auth/config"),
+  me: () => request<User>("/auth/me"),
+  login: (email: string, password: string) =>
+    request<User>("/auth/login", { method: "POST", body: json({ email, password }) }),
+  signup: (body: { email: string; password: string; name: string }) =>
+    request<User>("/auth/signup", { method: "POST", body: json(body) }),
+  logout: () => request<void>("/auth/logout", { method: "POST" }),
+  deleteAccount: (password: string) => request<void>("/auth/account", { method: "DELETE", body: json({ password }) }),
+
   overview: () => request<Overview>("/overview"),
 
   getMaster: () => request<MasterDto>("/master"),

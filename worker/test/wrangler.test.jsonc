@@ -4,5 +4,10 @@
   "compatibility_date": "2026-10-15",
   "compatibility_flags": ["nodejs_compat"],
   "d1_databases": [{ "binding": "DB", "database_name": "test", "database_id": "test" }],
-  "vars": { "AI_MODEL": "claude-opus-5-5" }
+  "vars": {
+    "AI_MODEL": "claude-opus-5-5",
+    "SIGNUP_MODE": "closed",
+    "ALLOWED_EMAILS": "bob@example.com",
+    "AI_DAILY_LIMIT": "30"
+  }
 }

@@ -1,13 +1,11 @@
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Link, NavLink } from "react-router-dom";
-import { api } from "../api/client";
+import { useAuth } from "../auth";
 
-/** Top bar shared by every screen. */
+/** Top bar shared by every signed-in screen. */
 export default function Layout({ children }: { children: ReactNode }) {
-  const [initial, setInitial] = useState("");
-  useEffect(() => {
-    api.getMaster().then((m) => setInitial(m.cv.header.fullName.trim().charAt(0).toUpperCase())).catch(() => {});
-  }, []);
+  const { user } = useAuth();
+  const initial = (user?.name || user?.email || "?").trim().charAt(0).toUpperCase();
 
   return (
     <div className="app">
@@ -23,7 +21,7 @@ export default function Layout({ children }: { children: ReactNode }) {
             <NavLink to="/job-posts">Job posts</NavLink>
           </nav>
           <div className="grow" />
-          <Link to="/master" className="avatar" aria-label="Your master CV">{initial || "?"}</Link>
+          <Link to="/account" className="avatar" aria-label={`Account: ${user?.email ?? ""}`} title={user?.email}>{initial}</Link>
         </div>
       </header>
       <main className="page">{children}</main>
